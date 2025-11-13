@@ -1,0 +1,8 @@
+# .NET Core build output
+bin/
+obj/
+
+# Visual Studio files
+.vs/
+*.suo
+*.user

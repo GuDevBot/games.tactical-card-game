@@ -1,0 +1,418 @@
+﻿@page "/"
+@inject IJSRuntime JSRuntime
+@implements IAsyncDisposable
+
+<PageTitle>PROJETO NEXUS</PageTitle>
+
+<div style="display: flex; align-items: flex-start;">
+    
+    <div style="text-align: center;">
+        <h1>PROJETO NEXUS</h1>
+        <canvas @ref="gameCanvas" width="@gameCanvasWidth" height="@gameCanvasHeight" style="border: 1px solid black; cursor: pointer;"></canvas>
+    </div>
+
+    <div style="margin-left: 20px; padding: 10px; border: 1px solid #ccc; width: 200px;">
+        <h3>Turno do Jogador</h3>
+        <p>Vida do Oponente: @opponentHealth</p>
+        <p>Mana do Oponente: @opponentMana / @opponentMaxMana</p>
+        <br>
+        <p>Sua Vida: @playerHealth</p>
+        <p>Sua Mana: @playerMana / @playerMaxMana</p>
+        
+        @if (gameStatus == "player_wins")
+        {
+            <h4 style="color: green;">Você Venceu!</h4>
+            <button class="btn btn-success" @onclick="StartGame">Jogar Novamente</button>
+        }
+        else if (gameStatus == "player_loses")
+        {
+            <h4 style="color: red;">Você Perdeu!</h4>
+            <button class="btn btn-danger" @onclick="StartGame">Jogar Novamente</button>
+        }
+        else
+        {
+            <button class="btn btn-primary" @onclick="EndTurn" disabled="@(!isPlayerTurn)">
+                Encerrar Turno
+            </button>
+            @if (!isPlayerTurn)
+            {
+                <p style="margin-top: 10px;"><em>Turno do Oponente...</em></p>
+            }
+        }
+    </div>
+</div>
+<hr />
+    <details>
+        <summary style="cursor: pointer; font-weight: bold;">Ver Regras</summary>
+        <div style="font-size: 0.9em; margin-top: 10px;">
+            <ul>
+                <li><strong>Objetivo:</strong> Reduza a vida do oponente de 20 a 0.</li>
+                <li><strong>Mana:</strong> Você ganha +1 Mana Máxima por turno (até 10). Sua Mana é recarregada todo turno.</li>
+                <li><strong>Jogar Cartas:</strong> Clique em uma carta na sua mão. Se tiver Mana suficiente, ela será jogada no primeiro slot vazio do seu tabuleiro.</li>
+                <li><strong>Combate:</strong> Ao encerrar o turno, suas cartas atacam o slot oposto. Se o slot estiver vazio, elas atacam a base inimiga.</li>
+            </ul>
+        </div>
+    </details>
+
+
+@code {
+    private ElementReference gameCanvas; 
+    private IJSObjectReference? module; 
+    private DotNetObjectReference<Home>? dotNetRef; 
+    private int gameCanvasWidth = 1280; 
+    private int gameCanvasHeight = 720; 
+    private Random random = new Random(); 
+    private int nextCardId = 0;
+    private string gameStatus = "ongoing"; 
+    private bool isPlayerTurn = true; 
+    private int playerHealth = 20; 
+    private int opponentHealth = 20;
+    private int playerMana;
+    private int playerMaxMana;
+    private int opponentMana;
+    private int opponentMaxMana;
+    private List<Card> cardLibrary = new();
+    private List<Card> playerHand = new();
+    private List<Card> opponentHand = new();
+    private const int BOARD_SLOTS = 5;
+    private Card?[] playerBoardSlots = new Card?[BOARD_SLOTS];
+    private Card?[] opponentBoardSlots = new Card?[BOARD_SLOTS];
+
+    private class Card { 
+        public int Id { get; set; } 
+        public string Name { get; set; } = "";
+        public int ManaCost { get; set; } 
+        public int Attack { get; set; } 
+        public int Health { get; set; } 
+        public string ImageUrl { get; set; } = ""; 
+        public float X { get; set; } 
+        public float Y { get; set; } 
+        public float Width { get; set; } = 100;
+        public float Height { get; set; } = 140;        public Card(Card original)
+        {
+            Id = -1;                 Name = original.Name;
+            ManaCost = original.ManaCost;
+            Attack = original.Attack;
+            Health = original.Health;
+            ImageUrl = original.ImageUrl;
+        }
+        public Card() { }
+
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender) { 
+        if (firstRender) { BuildCardLibrary(); module = await JSRuntime.InvokeAsync<IJSObjectReference>("import", new object[] { "./js/game.js" });
+            foreach (var cardModel in cardLibrary) { await module.InvokeVoidAsync("loadImage", cardModel.ImageUrl); }
+            await module.InvokeVoidAsync("loadImage", "images/card_back.png");
+            dotNetRef = DotNetObjectReference.Create(this);
+            await module.InvokeVoidAsync("initCanvas", gameCanvas, dotNetRef);
+            StartGame(); await module.InvokeVoidAsync("startGameLoop");
+        } 
+    }
+
+    private void BuildCardLibrary() { 
+        cardLibrary.Add(new Card { Name = "Mago de Fogo", ManaCost = 3, Attack = 4, Health = 3, ImageUrl = "images/elf_mage.jpeg" }); 
+        cardLibrary.Add(new Card { Name = "Golem de Pedra", ManaCost = 2, Attack = 2, Health = 7, ImageUrl = "images/golem.jpeg" }); 
+        cardLibrary.Add(new Card { Name = "Dragão da Floresta", ManaCost = 4, Attack = 5, Health = 4, ImageUrl = "images/dragon.jpeg" }); 
+    }
+
+    private void StartGame() { 
+        playerHand.Clear(); opponentHand.Clear(); 
+        Array.Fill(playerBoardSlots, null); Array.Fill(opponentBoardSlots, null); 
+
+        playerHealth = 20; 
+        opponentHealth = 20; 
+        gameStatus = "ongoing"; 
+        playerMaxMana = 1;
+        opponentMaxMana = 1;
+
+        InitializeHand(playerHand, 4); InitializeHand(opponentHand, 4); 
+
+        StartPlayerTurn();
+    }
+    
+    private void InitializeHand(List<Card> hand, int cardCount) { 
+        for (int i = 0; i < cardCount; i++) { DrawCard(hand); }
+    }
+    private void DrawCard(List<Card> hand) { 
+        if(cardLibrary.Count == 0) return; 
+        var randomCardModel = cardLibrary[random.Next(cardLibrary.Count)]; 
+        var newCardInstance = new Card(randomCardModel) { Id = nextCardId++ }; 
+        hand.Add(newCardInstance); 
+    }
+
+    private async Task EndTurn()
+    {
+        if (!isPlayerTurn || gameStatus != "ongoing") return;
+        isPlayerTurn = false;
+        
+        Console.WriteLine("--- Fase de Combate (Jogador) ---");
+        for (int i = 0; i < BOARD_SLOTS; i++)
+        {
+            var playerCard = playerBoardSlots[i];
+            var opponentCard = opponentBoardSlots[i];
+
+            if (playerCard != null)
+            {
+                if (opponentCard != null)
+                {
+                    opponentCard.Health -= playerCard.Attack;
+                    Console.WriteLine($"Sua carta '{playerCard.Name}' ataca '{opponentCard.Name}'. Vida restante da carta inimiga: {opponentCard.Health}");
+                }
+                else
+                {
+                    opponentHealth -= playerCard.Attack;
+                    Console.WriteLine($"Sua carta '{playerCard.Name}' ataca a base inimiga. Vida do oponente: {opponentHealth}");
+                }
+            }
+        }
+        
+        for(int i = 0; i < BOARD_SLOTS; i++) { if(opponentBoardSlots[i]?.Health <= 0) { Console.WriteLine($"'{opponentBoardSlots[i]?.Name}' inimigo foi destruído!"); opponentBoardSlots[i] = null; }}
+        
+        if (CheckForWinner()) return;
+
+        await OpponentTurn();
+        if (CheckForWinner()) return;
+        
+        StartPlayerTurn();
+    }
+
+    private async Task OpponentTurn()
+    {
+        Console.WriteLine("--- Turno do Oponente ---");
+        await Task.Delay(1000);
+
+        if (opponentMaxMana < 10)
+        {
+            opponentMaxMana++;
+        }
+        opponentMana = opponentMaxMana;
+
+        Console.WriteLine("--- Colocando as Cartas no Tabuleiro (Oponente) ---");
+        bool playedACard = true;
+        while(playedACard)
+        {
+            playedACard = false;
+            // Encontra uma carta que pode pagar E um slot vazio
+            var affordableCard = opponentHand.FirstOrDefault(c => c.ManaCost <= opponentMana);
+            int? emptySlot = null;
+            for(int i = 0; i < BOARD_SLOTS; i++) { if(opponentBoardSlots[i] == null) { emptySlot = i; break; }}
+
+            if (affordableCard != null && emptySlot.HasValue)
+            {
+                opponentMana -= affordableCard.ManaCost;
+                opponentHand.Remove(affordableCard);
+                opponentBoardSlots[emptySlot.Value] = affordableCard;
+                Console.WriteLine($"Oponente jogou '{affordableCard.Name}'. Mana restante: {opponentMana}");
+                playedACard = true; // Permite que o loop tente jogar outra carta
+                await Task.Delay(500); // Pausa entre jogadas
+            }
+        }
+        Console.WriteLine("--- Fase de Combate (Oponente) ---");
+        for (int i = 0; i < BOARD_SLOTS; i++)
+        {
+            var playerCard = playerBoardSlots[i];
+            var opponentCard = opponentBoardSlots[i];
+
+            if (opponentCard != null)
+            {
+                if (playerCard != null)
+                {
+                    playerCard.Health -= opponentCard.Attack;
+                    Console.WriteLine($"'{opponentCard.Name}' inimigo ataca '{playerCard.Name}'. Vida restante da sua carta: {playerCard.Health}");
+                }
+                else
+                {
+                    playerHealth -= opponentCard.Attack;
+                    Console.WriteLine($"'{opponentCard.Name}' inimigo ataca sua base. Sua vida: {playerHealth}");
+                }
+            }
+        }
+        
+        for(int i = 0; i < BOARD_SLOTS; i++) 
+        {
+            if(playerBoardSlots[i]?.Health <= 0) 
+            {
+                Console.WriteLine($"Sua carta '{playerBoardSlots[i]?.Name}' foi destruída!"); 
+                playerBoardSlots[i] = null; 
+            }
+        }
+        
+        DrawCard(opponentHand);
+        await Task.Delay(500);
+    }
+
+    private bool CheckForWinner()
+    {
+        if (opponentHealth <= 0) { gameStatus = "player_wins"; StateHasChanged(); return true; }
+        if (playerHealth <= 0) { gameStatus = "player_loses"; StateHasChanged(); return true; }
+        return false;
+    }
+
+    private void StartPlayerTurn()
+    {
+        Console.WriteLine("--- Seu Turno Começou ---");
+        isPlayerTurn = true; 
+        
+        // Lógica de ganho de Mana
+        if (playerMaxMana < 10)
+        {
+            playerMaxMana++;
+        }
+        playerMana = playerMaxMana;
+
+        DrawCard(playerHand); 
+        
+        StateHasChanged();
+    }
+
+    [JSInvokable]
+    public async Task GameLoop(double timeStamp)
+    {
+        // Ponto de verificação 1: O loop começou?
+        Console.WriteLine("--- Frame Start ---");
+        if (module is null) 
+        {
+            Console.WriteLine("ERRO CRÍTICO: O módulo JavaScript não foi carregado. O GameLoop não pode continuar.");
+            return;
+        }
+        
+        await module.InvokeVoidAsync("clearCanvas");
+        
+        float cardWidth = 100;
+        float cardHeight = 140;
+        float spacing = 20;
+        float totalBoardWidth = (BOARD_SLOTS * cardWidth) + ((BOARD_SLOTS - 1) * spacing);
+        float startX = (gameCanvasWidth - totalBoardWidth) / 2;
+        string placeholderColor = "#555";
+        int placeholderLineWidth = 2;
+
+        // Ponto de verificação 2: Desenhando o tabuleiro do oponente
+        Console.WriteLine($"Desenhando tabuleiro do oponente... (Cartas: {opponentBoardSlots.Count(c => c != null)})");
+        for(int i = 0; i < BOARD_SLOTS; i++)
+        {
+            var card = opponentBoardSlots[i];
+            float slotX = startX + (i * (cardWidth + spacing));
+            float slotY = cardHeight + spacing * 2;
+            
+            if (card != null) 
+            {
+                card.X = slotX; card.Y = slotY;
+                await DrawCardTemplate(card); 
+            }
+            else 
+            {
+                await module.InvokeVoidAsync("drawStrokedRect", new object[] { slotX, slotY, cardWidth, cardHeight, placeholderColor, placeholderLineWidth });
+            }
+        }
+
+        // Ponto de verificação 3: Desenhando o tabuleiro do jogador
+        Console.WriteLine($"Desenhando tabuleiro do jogador... (Cartas: {playerBoardSlots.Count(c => c != null)})");
+        for(int i = 0; i < BOARD_SLOTS; i++)
+        {
+            var card = playerBoardSlots[i];
+            float slotX = startX + (i * (cardWidth + spacing));
+            float slotY = gameCanvasHeight - (cardHeight * 2 + spacing * 2);
+            
+            if (card != null) 
+            {
+                card.X = slotX; card.Y = slotY;
+                await DrawCardTemplate(card);
+            }
+            else 
+            {
+                await module.InvokeVoidAsync("drawStrokedRect", new object[] { slotX, slotY, cardWidth, cardHeight, placeholderColor, placeholderLineWidth });
+            }
+        }
+
+        // Ponto de verificação 4: Desenhando a mão do jogador
+        Console.WriteLine($"Desenhando mão do jogador... (Cartas: {playerHand.Count})");
+        for(int i = 0; i < playerHand.Count; i++)
+        {
+            var card = playerHand[i];
+            card.X = startX + (i * (cardWidth + spacing));
+            card.Y = gameCanvasHeight - (cardHeight + spacing);
+            await DrawCardTemplate(card);
+        }
+
+        // Ponto de verificação 5: Desenhando a mão do oponente
+        Console.WriteLine($"Desenhando mão do oponente... (Cartas: {opponentHand.Count})");
+        for(int i = 0; i < opponentHand.Count; i++)
+        {
+            var card = opponentHand[i];
+            card.X = startX + (i * (cardWidth + spacing));
+            card.Y = spacing;
+            await DrawCardBack(card);
+        }
+
+        Console.WriteLine("--- Frame End ---");
+    }
+    
+    [JSInvokable]
+    public void CanvasClick(int x, int y)
+    {
+        // 1. A primeira parte continua a mesma: encontrar qual carta na mão foi clicada.
+        if (!isPlayerTurn || gameStatus != "ongoing") return;
+        Card? clickedCard = null;
+        for (int i = playerHand.Count - 1; i >= 0; i--) 
+        { 
+            var card = playerHand[i]; 
+            if (x >= card.X && x <= card.X + card.Width && y >= card.Y && y <= card.Y + card.Height) 
+            { 
+                clickedCard = card; 
+                break; 
+            } 
+        }
+
+        if (clickedCard != null)
+        {
+            if (playerMana >= clickedCard.ManaCost)
+            {
+                playerMana -= clickedCard.ManaCost; // Subtrai o custo
+
+                int? emptySlot = null;
+                for(int i = 0; i < BOARD_SLOTS; i++) { if(playerBoardSlots[i] == null) { emptySlot = i; break; } }
+
+                if (emptySlot.HasValue)
+                {
+                    playerHand.Remove(clickedCard);
+                    playerBoardSlots[emptySlot.Value] = clickedCard;
+                }
+                else { Console.WriteLine("O tabuleiro está cheio!"); }
+            }
+            else
+            {
+                Console.WriteLine($"Mana insuficiente para jogar '{clickedCard.Name}'! Custo: {clickedCard.ManaCost}, Você tem: {playerMana}");
+            }
+        }
+    }
+    
+    private async Task DrawCardBack(Card card) { if (module is null) return; await module.InvokeVoidAsync("drawImage", new object[] { "images/card_back.png", card.X, card.Y, card.Width, card.Height }); }
+    private async Task DrawCardTemplate(Card card) { 
+        if (module is null) return; 
+        string frameColor = "#2c3e50"; 
+        await module.InvokeVoidAsync("drawRect", new object[] { card.X, card.Y, card.Width, card.Height, frameColor }); 
+
+        float artMargin = 10; float artX = card.X + artMargin; float artY = card.Y + artMargin; 
+        float artWidth = card.Width - (artMargin * 2); float artHeight = card.Height / 2; 
+        await module.InvokeVoidAsync("drawImage", new object[] { card.ImageUrl, artX, artY, artWidth, artHeight }); 
+        
+        float namePosX = card.X + card.Width / 2; float namePosY = artY + artHeight + 20; 
+        await module.InvokeVoidAsync("drawText", new object[] { card.Name, namePosX, namePosY, "14px Arial", "white", "center" }); 
+        
+        float manaPosX = card.X + 15;
+        float manaPosY = card.Y + 20;
+        await module.InvokeVoidAsync("drawText", new object[] { card.ManaCost.ToString(), manaPosX, manaPosY, "bold 18px Arial", "cyan", "left" });
+        
+        float attackPosX = card.X + 15; float attributePosY = card.Y + card.Height - 15; 
+        await module.InvokeVoidAsync("drawText", new object[] { $"ATK: {card.Attack}", attackPosX, attributePosY, "bold 16px Arial", "yellow", "left" }); 
+        
+        float healthPosX = card.X + card.Width - 15; 
+        await module.InvokeVoidAsync("drawText", new object[] { $"HP: {card.Health}", healthPosX, attributePosY, "bold 16px Arial", "red", "right" }); 
+    }
+    public async ValueTask DisposeAsync() { 
+        if (module is not null) { await module.InvokeVoidAsync("stopGameLoop"); } 
+        dotNetRef?.Dispose(); 
+        if (module is not null) { await module!.DisposeAsync(); } 
+    }
+}
